@@ -1,0 +1,137 @@
+name: E2E
+
+# El quinto gate: el self-test de COMPORTAMIENTO que pide la Definición de
+# Hecho, y que `ci.yml` no corre.
+#
+# `ci.yml` cubre typecheck, lint, test y build. Ninguno de los cuatro abre la
+# app: el build compila rutas que nadie recorre. Esto conduce la app real con
+# los mocks (wa-mock + ai-mock) y un cerebro falso, por las superficies de
+# usuario.
+#
+# Vive aquí y no en una máquina de nadie porque el E2E necesita Postgres,
+# la app viva y navegador: en un portátil sin Docker no corre, y en el
+# servidor de producción compite por la memoria con el CRM que está
+# atendiendo clientes.
+#
+# IMPORTANTE: los mocks exigen `NODE_ENV !== production` (`src/lib/dev-guard.ts`),
+# así que la app se levanta con `pnpm dev`, no con `build` + `start`. Con
+# `start` los mocks responden 404 y todo falla sin decir por qué.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Para correrlo a mano sobre cualquier rama, sin abrir un PR.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  comportamiento:
+    name: self-test de comportamiento
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vocero
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Antes que setup-node, porque su caché necesita pnpm ya instalado.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: install
+        run: pnpm install --frozen-lockfile
+
+      # Secretos de usar y tirar: viven lo que dura el runner. No se parecen
+      # a los de ninguna instalación real y no deben.
+      - name: .env de pruebas
+        run: |
+          cat > .env <<EOF
+          APP_BASE_URL=http://localhost:3000
+          DATABASE_URL=postgresql://postgres:postgres@localhost:5432/vocero
+          BETTER_AUTH_SECRET=$(openssl rand -hex 32)
+          ENCRYPTION_KEY=$(openssl rand -base64 32)
+          META_WEBHOOK_VERIFY_TOKEN=verificacion-de-pruebas
+          WA_MOCK_ENABLED=true
+          META_GRAPH_BASE_URL=http://localhost:3000/api/dev/wa-mock/graph
+          OPENROUTER_BASE_URL=http://localhost:3000/api/dev/ai-mock
+          OPENROUTER_API_TOKEN=test-token
+          OPENROUTER_MODEL=anthropic/claude-sonnet-4.5
+          BOT_API_KEY=$(openssl rand -hex 24)
+          AGENT_COALESCE_MS=1500
+          AGENT_COALESCE_LARGO_MS=1500
+          AGENDA=on
+          API_V1=on
+          CHANNELS=whatsapp
+          # Sin estas cuatro, los conectores de agenda salen a internet de
+          # verdad: la primera corrida le pegó a api.zoom.us y volvió con
+          # «Invalid client_id». Un runner de CI no debe llamar a nadie.
+          ZOOM_BASE_URL=http://localhost:3000/api/dev/zoom-mock
+          ZOOM_OAUTH_BASE_URL=http://localhost:3000/api/dev/zoom-mock
+          GOOGLE_CAL_BASE_URL=http://localhost:3000/api/dev/google-mock
+          GOOGLE_OAUTH_BASE_URL=http://localhost:3000/api/dev/google-mock
+          BRAIN_DISPATCH_URL=http://127.0.0.1:3261/vocero/dispatch
+          EOF
+
+      - name: migrar la base
+        run: pnpm db:migrate
+
+      # Varios guiones de `scripts/e2e-*.mjs` conducen el navegador. El
+      # self-test principal no, pero se instala igual para poder sumarlos
+      # abajo sin tocar esta parte.
+      - name: navegador
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: levantar la app
+        run: |
+          pnpm dev > /tmp/app.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3000/api/health > /dev/null 2>&1; then
+              echo "la app responde al intento $i"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "la app no respondió en 120 s"
+          cat /tmp/app.log
+          exit 1
+
+      # Para sumar otro guion, agrégalo a la lista. Corren contra la misma
+      # app, en orden, y el job falla si alguno sale distinto de cero.
+      - name: self-test
+        run: |
+          for guion in test:e2e; do
+            echo "::group::$guion"
+            pnpm "$guion" || { echo "::endgroup::"; echo "falló $guion"; exit 1; }
+            echo "::endgroup::"
+          done
+
+      # Sin esto, un fallo en CI es un número de salida sin contexto: el
+      # porqué casi siempre está en el log de la app, no en el del guion.
+      - name: log de la app
+        if: failure()
+        run: tail -200 /tmp/app.log
