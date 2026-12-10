@@ -83,6 +83,7 @@ jobs:
           OPENROUTER_MODEL=anthropic/claude-sonnet-4.5
           BOT_API_KEY=$(openssl rand -hex 24)
           AGENT_COALESCE_MS=1500
+          AGENT_COALESCE_LARGO_MS=1500
           AGENDA=on
           API_V1=on
           BRAIN_DISPATCH_URL=http://127.0.0.1:3261/vocero/dispatch
