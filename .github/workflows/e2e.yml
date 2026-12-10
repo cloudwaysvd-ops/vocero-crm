@@ -86,6 +86,14 @@ jobs:
           AGENT_COALESCE_LARGO_MS=1500
           AGENDA=on
           API_V1=on
+          CHANNELS=whatsapp
+          # Sin estas cuatro, los conectores de agenda salen a internet de
+          # verdad: la primera corrida le pegó a api.zoom.us y volvió con
+          # «Invalid client_id». Un runner de CI no debe llamar a nadie.
+          ZOOM_BASE_URL=http://localhost:3000/api/dev/zoom-mock
+          ZOOM_OAUTH_BASE_URL=http://localhost:3000/api/dev/zoom-mock
+          GOOGLE_CAL_BASE_URL=http://localhost:3000/api/dev/google-mock
+          GOOGLE_OAUTH_BASE_URL=http://localhost:3000/api/dev/google-mock
           BRAIN_DISPATCH_URL=http://127.0.0.1:3261/vocero/dispatch
           EOF
 
